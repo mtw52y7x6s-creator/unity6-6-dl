@@ -1,0 +1,76 @@
+name: Download Unity 6000.6.12f1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Show runner egress IP
+        run: |
+          echo "Runner IP info:"
+          curl -s --max-time 20 https://api.ip.sb/geoip || true
+          echo
+
+      - name: Download Unity installer
+        run: |
+          set -e
+          URL="https://download.unity3d.com/download_unity/ab2f669eaf9f/Windows64EditorInstaller/UnitySetup64-6000.6.12f1.exe"
+          echo "Downloading: $URL"
+          curl -L --fail --retry 5 --retry-delay 5 --retry-all-errors \
+               --connect-timeout 30 -o "UnitySetup64-6000.6.12f1.exe" "$URL"
+          SIZE=$(stat -c%s "UnitySetup64-6000.6.12f1.exe")
+          echo "Downloaded bytes: $SIZE"
+          echo "Expected bytes: 3827584352"
+          if [ "$SIZE" -ne 3827584352 ]; then
+            echo "ERROR: size mismatch ($SIZE bytes). Download failed or got an error page."
+            head -c 600 "UnitySetup64-6000.6.12f1.exe" || true
+            exit 1
+          fi
+          echo "OK, size matches official metadata."
+
+      - name: Verify official md5
+        run: |
+          set -e
+          ACTUAL=$(md5sum "UnitySetup64-6000.6.12f1.exe" | cut -d' ' -f1)
+          echo "md5 actual  : $ACTUAL"
+          echo "md5 expected: 27e67fac0ab702d52d0cf607de8601d9"
+          if [ "$ACTUAL" != "27e67fac0ab702d52d0cf607de8601d9" ]; then
+            echo "ERROR: md5 mismatch, file is corrupt."
+            exit 1
+          fi
+          echo "md5 OK."
+
+      - name: Checksum and split
+        run: |
+          set -e
+          sha256sum "UnitySetup64-6000.6.12f1.exe" | tee SHA256SUMS.txt
+          split -b 1400m -d --numeric-suffixes=1 --suffix-length=2 \
+                "UnitySetup64-6000.6.12f1.exe" "UnitySetup64-6000.6.12f1.exe.part"
+          ls -lh UnitySetup64-6000.6.12f1.exe.part*
+          sha256sum UnitySetup64-6000.6.12f1.exe.part* >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish as Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="unity-6000.6.12f1"
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Unity 6000.6.12f1 Windows Installer" \
+            --notes "UnitySetup64-6000.6.12f1.exe, 3827584352 bytes, md5 27e67fac0ab702d52d0cf607de8601d9. Split into parts. Merge in cmd: copy /b part01+part02+part03 out.exe" \
+            UnitySetup64-6000.6.12f1.exe.part* SHA256SUMS.txt
+
+      - name: Upload parts as artifacts (backup route)
+        uses: actions/upload-artifact@v4
+        with:
+          name: unity-6000.6.12f1-parts
+          path: |
+            UnitySetup64-6000.6.12f1.exe.part*
